@@ -1603,6 +1603,30 @@ ISOROOT="$WORK/isoroot"
 rm -rf "$ISOROOT"
 mkdir -p "$ISOROOT/boot/loader.conf.d" "$ISOROOT/etc"
 cp -R "$WORK/rootfs/boot/." "$ISOROOT/boot/"
+# FORK ONLY (probonopd): boot the live ISO with this fork's kernel. The packages
+# come from nextbsd/nextbsd-pkg, whose kernel does not have the VENTOY GEOM
+# class yet, and without it the ISO can't boot from a Ventoy stick (see
+# VENTOY_MAP below). Only the ISO's own kernel is replaced: an installed system
+# keeps the packaged one. Never send this upstream; delete the block once the
+# packaged kernel has the class.
+FORK_KERNEL_REPO=${FORK_KERNEL_REPO:-probonopd/nextbsd-kernel}
+kernel_version() { strings -a "$1" | sed -n 's/^NextBSD Kernel Version \([0-9.]*\):.*/\1/p' | head -1; }
+case "$ARCH" in arm64) _fkdir=arm64.aarch64 ;; *) _fkdir=$ARCH.$ARCH ;; esac
+fetch_retry "$WORK/fork-kernel.tar.gz" \
+    "https://github.com/$FORK_KERNEL_REPO/releases/download/$BUILD_RELEASE/nextbsd-kernel-${ARCH}.tar.gz"
+tar -xOzf "$WORK/fork-kernel.tar.gz" "./usr/src/$_fkdir/sys/NEXTBSD/kernel" > "$WORK/fork-kernel"
+rm -f "$WORK/fork-kernel.tar.gz"
+strings -a "$WORK/fork-kernel" | grep -q '^ventoy/IMAGE$' ||
+    { echo "ERROR: the kernel from $FORK_KERNEL_REPO has no VENTOY GEOM class" >&2; exit 1; }
+# The kexts on the ISO are the packaged ones, so the versions must agree.
+_pkgver=$(kernel_version "$ISOROOT/boot/kernel/kernel")
+_forkver=$(kernel_version "$WORK/fork-kernel")
+[ -n "$_forkver" ] && [ "$_forkver" = "$_pkgver" ] ||
+    { echo "ERROR: $FORK_KERNEL_REPO kernel is '$_forkver', the packaged one '$_pkgver'" >&2; exit 1; }
+rm -f "$ISOROOT/boot/kernel/kernel"
+install -m 0555 "$WORK/fork-kernel" "$ISOROOT/boot/kernel/kernel"
+rm -f "$WORK/fork-kernel"
+echo "==> live ISO kernel: $FORK_KERNEL_REPO $_forkver (packaged kernel stays in the root)"
 # cdboot is the BIOS El Torito boot block — amd64 only; arm64 ISOs are UEFI-only
 # (booted from loader.efi via the ESP El Torito image). Require cdboot only when
 # it exists; loader.efi is required on both.
